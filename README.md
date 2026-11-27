@@ -73,7 +73,8 @@ Run it from inside the Go module:
 /go-style:go-style --staged                only lines staged for the next commit
 /go-style:go-style --staged --unstaged     all uncommitted changes, untracked files too
 /go-style:go-style-decisions --no-llm      linters only: seconds, no subagents
-/go-style:go-style --guides google-decisions,uber --no-tests
+/go-style:go-style --tests                 the tests too
+/go-style:go-style --guides google-decisions,uber
 ```
 
 | Flag | Meaning |
@@ -84,8 +85,10 @@ Run it from inside the Go module:
 | `--whole-files` | with `--diff`, `--staged` or `--unstaged`: report problems anywhere in the changed files |
 | `--no-llm` | linters only: fast, deterministic, no subagents |
 | `--no-lint` | reviewers only |
-| `--no-tests` | leave `_test.go` files out |
+| `--tests` | also review `_test.go` files; they are left out by default, and the report says so |
 | `--guides LIST` | `/go-style:go-style` only: a subset of `google-guide`, `google-decisions`, `google-practices`, `effective`, `uber` |
+
+A `_test.go` file named as a target is reviewed without `--tests`.
 
 The report goes to `~/.go-style/reports/<module>/<time>-style-<guides>.md` with a
 `.json` twin: the reports of all your modules in one place and none in the

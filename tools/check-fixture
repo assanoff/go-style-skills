@@ -6,7 +6,8 @@
 #   tools/check-fixture --min-lint-recall 1   any score.py flag overrides them
 #
 # The run is linter-only (--no-llm), so it is deterministic for one golangci-lint
-# version. Needs go, python3 and golangci-lint v2.14+.
+# version, and takes the tests in (--tests), whose items the fixture seeds too.
+# Needs go, python3 and golangci-lint v2.14+.
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -25,7 +26,7 @@ cd "$work/fixture"
 # The report goes to a store of its own, not to the one in the home directory.
 export GO_STYLE_HOME="$work/store"
 
-python3 "$engine/scripts/gostyle.py" prepare --guides all --no-llm
+python3 "$engine/scripts/gostyle.py" prepare --guides all --no-llm --tests
 python3 "$engine/scripts/gostyle.py" report
 python3 "$root/evals/score.py" "$GO_STYLE_HOME"/reports/example.com/inventory/*.json \
     --expected "$root/evals/expected.json" --min-lint-recall 0.97 --max-unexpected 0 "$@"

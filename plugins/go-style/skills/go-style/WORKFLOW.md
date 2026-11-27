@@ -26,14 +26,17 @@ module. Flags:
 | `--whole-files` | with `--diff`, `--staged` or `--unstaged`: report problems anywhere in the changed files |
 | `--no-llm` | linters only: fast, deterministic, no subagents |
 | `--no-lint` | reviewers only (golangci-lint missing or unwanted) |
-| `--no-tests` | leave `_test.go` files out |
+| `--tests` | also review `_test.go` files; they are left out by default |
+
+A `_test.go` file named as a target is reviewed without `--tests`.
 
 Translate a request in words into these ("check my branch" → `--diff`, "check
 what I staged" → `--staged`, "my uncommitted changes" → `--staged --unstaged`,
-"only the store package" → `./internal/store`). `--diff` goes with neither
-`--staged` nor `--unstaged`. The calling skill fixes `--guides`;
-only the combined `go-style` skill accepts a user-chosen subset. A topic focus
-("errors and tests") does not narrow the run: review everything, then lead the
+"only the store package" → `./internal/store`, "and the tests too" →
+`--tests`). `--diff` goes with neither `--staged` nor `--unstaged`. The calling
+skill fixes `--guides`; only the combined `go-style` skill accepts a user-chosen
+subset. A topic focus ("errors and tests") does not narrow the run: review
+everything, with `--tests` when tests are among the topics, then lead the
 answer with those topics.
 
 ## 2. Prepare
@@ -46,7 +49,7 @@ python3 "$ENGINE/scripts/gostyle.py" prepare --guides <guides> [targets] [flags]
 
 It prints the run directory, the scope, the linter summary, and the reviewer
 tasks — one task file each. If it fails, show the error and stop (typical: not
-inside a Go module).
+inside a Go module, or a scope of test files only, which needs `--tests`).
 
 Linter trouble is not fatal. When golangci-lint is missing, older than v2.14
 (the config needs it) or built with an older Go than the module needs, the run
@@ -61,11 +64,12 @@ which builds golangci-lint with the user's own Go.
 Skip this step when there are no tasks (`--no-llm`).
 
 If there are more than 16 tasks and the user did not explicitly ask for a
-complete audit, ask before spawning (AskUserQuestion): run all N tasks, only
-non-test code (`--no-tests`), only a narrower path, or linters only. Each task is
-one subagent reading a rule bundle and up to ~2500 lines of code. If you cannot
-ask, run the report step for the linter findings, tell the user the size of the
-review and how to start it, and stop.
+complete audit, ask before spawning (AskUserQuestion): run all N tasks, only a
+narrower path, or linters only — and, when the run has `--tests`, the same
+without the tests (drop `--tests`). Each task is one subagent reading a rule
+bundle and up to ~2500 lines of code. If you cannot ask, run the report step
+for the linter findings, tell the user the size of the review and how to start
+it, and stop.
 
 Spawn one subagent per task — of type `go-style:reviewer` when your agent types
 list it (the plugin ships it: it can read, search and write its findings file,
@@ -80,7 +84,7 @@ prompt is only:
 The task file holds the full reviewer instructions, so nothing else is needed,
 and your own context stays small. In an agent without subagents, do the tasks
 yourself one after another, each exactly as its task file says, and expect a
-large scope to need `--no-tests` or a narrower path. A task usually takes a few minutes of work. If
+large scope to need a narrower path, or no `--tests`. A task usually takes a few minutes of work. If
 a task has produced nothing after ~30 minutes, check whether it is still running
 (the session may be queueing many agents); re-run it once if it died, or offer
 the user the linter-only result (`report` works without reviewer findings). Do not review the code yourself meanwhile, and
@@ -102,7 +106,8 @@ or from several guides), applies the guide priority, writes the report into
 the store in the home directory — `~/.go-style/reports/<module>/<timestamp>-style-<label>.md`
 plus a `.json` twin, `$GO_STYLE_HOME` in place of `~/.go-style` when it is set —
 and prints a summary: counts, a health line (linters, build, review tasks, issues
-under other guides, git) and a ranked list of top findings for your answer.
+under other guides, tests left out, git) and a ranked list of top findings for
+your answer.
 
 If the store cannot be written (a sandbox that allows writes only in the
 project), the script says so: run report again with
@@ -132,7 +137,8 @@ report only for details you need:
 - what limits the result, from the health line: linters missing or failing,
   type-check errors, review tasks without output, findings that need a manual
   check, linter issues under other guides (a single-guide report lists them at
-  its end — point out real bugs among them);
+  its end — point out real bugs among them), test files left out (say that
+  the tests were not reviewed and that `--tests` reviews them);
 - next steps: fix chosen findings; re-run with `--diff` after fixes (only when
   the health line does not say "not a git checkout"); `--no-llm` as a cheap
   regular check.

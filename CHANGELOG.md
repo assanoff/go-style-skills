@@ -5,6 +5,29 @@ Notable changes of the `go-style` plugin. The version is the one in
 [Semantic Versioning](https://semver.org/); the format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.0] - 2026-11-27
+
+### Changed
+
+- `_test.go` files are left out by default; `--tests` includes them. A
+  `_test.go` file named as a target is reviewed without it.
+- A report that left test files out says so, so that a clean report is not
+  read as clean tests: "tests left out (--tests includes them)" on its health
+  line and in the health line `report` prints, "tests left out" in the summary
+  of the `.json` twin, and their number in its `health.tests_left_out`.
+  `prepare` prints the number too, and a scope of test files only stops with a
+  pointer to `--tests`.
+- golangci-lint always runs with the tests of the packages (`--tests=true`)
+  and the findings in the test files left out are dropped: without the tests,
+  `unused` reports code that only tests use.
+- `evals/score.py` does not count the items in test files when the report says
+  tests were left out; `tools/check-fixture` runs with `--tests`.
+
+### Removed
+
+- `--no-tests`: leaving the tests out is the default now, and a call that
+  still passes it fails.
+
 ## [0.3.2] - 2026-11-16
 
 Every linter check was compared with the text of the guide section it reports

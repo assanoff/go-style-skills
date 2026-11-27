@@ -118,6 +118,23 @@ class Score(unittest.TestCase):
         self.assertEqual(res["unverified"], 1)
         self.assertEqual(res["problems"], [])
 
+    def test_items_in_tests_left_out_do_not_count(self):
+        with tempfile.TemporaryDirectory() as d:
+            fixture = Path(d) / "fixture"
+            rep, exp = write_case(Path(d), [finding("google-decisions:underscores", 3)])
+            (fixture / "a_test.go").write_text(SOURCE, encoding="utf-8")
+            exp = json.loads(exp.read_text())
+            exp["items"].append({"id": "in-test", "file": "a_test.go", "match": ["ParseId"],
+                                 "kind": "lint", "rules": ["google-decisions:initialisms"]})
+            rep = json.loads(rep.read_text())
+            with_tests, _ = sc.score(rep, exp, fixture)
+            rep["health"] = {"tests_left_out": 1}
+            without, _ = sc.score(rep, exp, fixture)
+        self.assertEqual(with_tests["by_kind"]["lint"], {"found": 1, "expected": 3})
+        self.assertIn("in-test", with_tests["missed"])
+        self.assertEqual(without["by_kind"]["lint"], {"found": 1, "expected": 2})
+        self.assertNotIn("in-test", without["missed"])
+
 
 class CLI(unittest.TestCase):
     def run_score(self, findings, *flags):

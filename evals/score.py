@@ -6,8 +6,10 @@
 
 REPORT.json is the .json twin that `gostyle.py report` writes next to the
 Markdown report. Recall is computed over the expected items that belong to the
-guides of the run; findings that match no item are listed for manual review
-(they are false positives or problems the fixture did not mean to seed).
+guides of the run, and to its scope: the items in _test.go files count only
+when the report does not say that tests were left out (a run without --tests).
+Findings that match no item are listed for manual review (they are false
+positives or problems the fixture did not mean to seed).
 
 With --min-lint-recall or --max-unexpected the script exits with status 1 when
 the score misses a threshold, so CI can check a linter-only run.
@@ -53,7 +55,10 @@ def score(rep: dict, exp: dict, fixture: Path) -> tuple[dict, list[dict]]:
     used: set[int] = set()
     rows = []
     dropped = rep.get("dropped_rules", [])
+    tests_left_out = bool((rep.get("health") or {}).get("tests_left_out"))
     for item in exp["items"]:
+        if tests_left_out and item["file"].endswith("_test.go"):
+            continue  # the run did not look at test files
         # Rules of the run's guides, minus those the run left out because they
         # contradict a higher-priority guide.
         relevant = [r for r in item["rules"] if r.split(":", 1)[0] in guides

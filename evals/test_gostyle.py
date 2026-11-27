@@ -242,6 +242,90 @@ class Diff(unittest.TestCase):
             self.assertEqual(gs.changed_lines(mod, "HEAD"), both)
 
 
+class TestFiles(unittest.TestCase):
+    """_test.go files are left out unless --tests asks for them or a target
+    names one."""
+
+    PKG = {"ImportPath": "example.com/a", "GoFiles": ["a.go"],
+           "TestGoFiles": ["a_test.go"], "XTestGoFiles": ["x_test.go"]}
+
+    def prepare(self, d: Path, *argv, pkg=None):
+        """Runs prepare in a module of one package with golangci-lint faked,
+        which finds a problem in a.go and one in a_test.go. Returns run.json,
+        the files of the linter findings kept and what prepare printed."""
+        root = d / "mod"
+        root.mkdir()
+        for name in ("a.go", "a_test.go", "x_test.go"):
+            (root / name).write_text("package a\n\nfunc Bad_name() {}\n")
+        text = "var-naming: don't use underscores in Go names; func Bad_name should be BadName"
+        issues = [{"FromLinter": "revive", "Text": text, "SourceLines": ["func Bad_name() {}"],
+                   "Pos": {"Filename": str(root / name), "Line": 3, "Column": 6}}
+                  for name in ("a.go", "a_test.go")]
+        lint = {"status": "ok", "version": "golangci-lint 2.14.0", "command": "golangci-lint"}
+        cwd, out = os.getcwd(), io.StringIO()
+        try:
+            os.chdir(root)
+            with mock.patch.object(gs, "module_root", return_value=(root, "example.com/a")), \
+                    mock.patch.object(gs, "go_list",
+                                      return_value=[dict(pkg or self.PKG, Dir=str(root))]), \
+                    mock.patch.object(gs, "run_golangci", return_value=(lint, issues)), \
+                    mock.patch.object(gs, "head_commit", return_value=""), \
+                    mock.patch.object(sys, "argv", ["gostyle", "prepare", "--no-llm",
+                                                    "--guides", "google-decisions",
+                                                    "--out", str(d / "out"), *argv]), \
+                    contextlib.redirect_stdout(out):
+                gs.main()
+        finally:
+            os.chdir(cwd)
+        run_dir = next((d / "out" / "runs").iterdir())
+        found = [json.loads(line)["file"] for line in
+                 (run_dir / "lint.jsonl").read_text().splitlines()]
+        return json.loads((run_dir / "run.json").read_text()), found, out.getvalue()
+
+    def test_left_out_by_default(self):
+        with tempfile.TemporaryDirectory() as d:
+            run, found, printed = self.prepare(Path(d).resolve())
+        self.assertEqual((run["files"], run["include_tests"], run["tests_left_out"]),
+                         (1, False, 2))
+        self.assertEqual(found, ["a.go"])
+        self.assertIn("test files left out: 2 (--tests includes them)", printed)
+
+    def test_tests_flag_includes_them(self):
+        with tempfile.TemporaryDirectory() as d:
+            run, found, printed = self.prepare(Path(d).resolve(), "--tests")
+        self.assertEqual((run["files"], run["include_tests"], run["tests_left_out"]),
+                         (3, True, 0))
+        self.assertEqual(sorted(found), ["a.go", "a_test.go"])
+        self.assertNotIn("test files left out", printed)
+
+    def test_named_test_file_is_reviewed(self):
+        with tempfile.TemporaryDirectory() as d:
+            run, found, _ = self.prepare(Path(d).resolve(), "a_test.go")
+        self.assertEqual((run["files"], run["tests_left_out"]), (1, 0))
+        self.assertEqual(found, ["a_test.go"])
+        # A named file leaves out the files not named, and no report should
+        # say that --tests would bring them in.
+        with tempfile.TemporaryDirectory() as d:
+            run, found, _ = self.prepare(Path(d).resolve(), "a.go")
+        self.assertEqual((run["files"], run["tests_left_out"]), (1, 0))
+
+    def test_only_tests_in_scope(self):
+        pkg = dict(self.PKG, GoFiles=[])
+        with tempfile.TemporaryDirectory() as d, \
+                contextlib.redirect_stderr(io.StringIO()) as err, \
+                self.assertRaises(SystemExit):
+            self.prepare(Path(d).resolve(), pkg=pkg)
+        self.assertIn("besides test files", err.getvalue())
+        self.assertIn("--tests includes them", err.getvalue())
+
+    def test_no_tests_is_gone(self):
+        with tempfile.TemporaryDirectory() as d, \
+                contextlib.redirect_stderr(io.StringIO()) as err, \
+                self.assertRaises(SystemExit):
+            self.prepare(Path(d).resolve(), "--no-tests")
+        self.assertIn("unrecognized arguments: --no-tests", err.getvalue())
+
+
 class Store(unittest.TestCase):
     """The report store is shared with go-audit, which lists it; these tests
     pin down the side of the contract written here."""
@@ -332,6 +416,24 @@ class Store(unittest.TestCase):
             self.assertEqual(len(rep["findings"]), 1)
             # Runs stay in the module.
             self.assertFalse((d / "src" / ".go-style" / "reports").exists())
+
+    def test_report_says_tests_were_left_out(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            run_dir = self.fake_run(d)
+            run = json.loads((run_dir / "run.json").read_text())
+            run.update(include_tests=False, tests_left_out=2)
+            (run_dir / "run.json").write_text(json.dumps(run))
+            printed = self.report(run_dir, output=str(d / "r.md"))
+            md = (d / "r.md").read_text()
+            rep = json.loads((d / "r.json").read_text())
+        said = "tests left out (--tests includes them)"
+        health = next(line for line in md.splitlines() if line.startswith("- **Health:**"))
+        self.assertIn(said, health)
+        self.assertIn(said, next(line for line in printed.splitlines()
+                                 if line.startswith("health:")))
+        self.assertEqual(rep["health"]["tests_left_out"], 2)
+        self.assertTrue(rep["summary"].endswith(" · tests left out"), rep["summary"])
 
     def test_output_wins(self):
         with tempfile.TemporaryDirectory() as d:
@@ -489,10 +591,27 @@ class Linter(unittest.TestCase):
             exe.write_text("#!/bin/sh\necho golangci-lint has version 1.64.8 built with go1.24\n")
             exe.chmod(0o755)
             with mock.patch.dict(os.environ, {"PATH": d + os.pathsep + os.environ["PATH"]}):
-                status, issues = gs.run_golangci(Path(d), ["./..."], True, Path(d, "o.json"))
+                status, issues = gs.run_golangci(Path(d), ["./..."], Path(d, "o.json"))
         self.assertEqual((status["status"], issues), ("error", []))
         self.assertIn("older than v2.14", status["stderr"])
         self.assertIn("go install", status["hint"])
+
+    def test_linter_sees_the_tests(self):
+        """Without the tests, unused reports what only tests use; the scope,
+        not the linter, leaves test files out."""
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d, "golangci-lint")
+            exe.write_text(
+                "#!/bin/sh\n"
+                '[ "$1" = --version ] && { echo golangci-lint has version 2.14.0; exit 0; }\n'
+                'while [ $# -gt 0 ]; do\n'
+                '  [ "$1" = --output.json.path ] && echo "{}" > "$2"; shift\n'
+                "done\nexit 0\n")
+            exe.chmod(0o755)
+            with mock.patch.dict(os.environ, {"PATH": d + os.pathsep + os.environ["PATH"]}):
+                status, issues = gs.run_golangci(Path(d), ["./..."], Path(d, "o.json"))
+        self.assertEqual((status["status"], issues), ("ok", []))
+        self.assertIn("--tests=true", status["command"].split())
 
 
 class Runs(unittest.TestCase):

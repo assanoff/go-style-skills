@@ -632,7 +632,9 @@ class SourceFile:
 
 def collect_scope(root: Path, targets: list[str], include_tests: bool):
     """Resolves targets (go list patterns, directories, .go files; relative to
-    the current directory) to the Go files to review."""
+    the current directory) to the Go files to review. A _test.go file named as
+    a target is reviewed without include_tests; the other test files left out
+    are returned by path."""
     cwd = Path.cwd()
     patterns, only_files = [], set()
     for t in targets or ["./..."]:
@@ -645,7 +647,7 @@ def collect_scope(root: Path, targets: list[str], include_tests: bool):
         else:
             patterns.append(t)  # a go list pattern: ./..., ./pkg/..., import path
     pkgs = go_list(cwd, sorted(set(patterns)))
-    files, skipped_generated, pkg_errors = [], 0, []
+    files, skipped_generated, pkg_errors, tests_left_out = [], 0, [], []
     for pkg in pkgs:
         d = Path(pkg.get("Dir", ""))
         try:
@@ -654,13 +656,15 @@ def collect_scope(root: Path, targets: list[str], include_tests: bool):
             continue
         if pkg.get("Error"):
             pkg_errors.append(f"{pkg.get('ImportPath')}: {pkg['Error'].get('Err', '')}")
-        groups = [(pkg.get("GoFiles", []) + pkg.get("CgoFiles", []), False)]
-        if include_tests:
-            groups.append((pkg.get("TestGoFiles", []) + pkg.get("XTestGoFiles", []), True))
+        groups = [(pkg.get("GoFiles", []) + pkg.get("CgoFiles", []), False),
+                  (pkg.get("TestGoFiles", []) + pkg.get("XTestGoFiles", []), True)]
         for names, is_test in groups:
             for name in names:
                 rel = name if rel_dir == "." else f"{rel_dir}/{name}"
                 if only_files and rel not in only_files:
+                    continue
+                if is_test and not include_tests and rel not in only_files:
+                    tests_left_out.append(rel)
                     continue
                 if UNSAFE_NAME.search(rel):
                     pkg_errors.append(f"{json.dumps(rel)}: left out, its name has "
@@ -672,7 +676,8 @@ def collect_scope(root: Path, targets: list[str], include_tests: bool):
                     continue
                 files.append(SourceFile(rel, rel_dir, is_test, count_lines(full)))
     files.sort(key=lambda f: f.path)
-    return files, sorted(set(patterns)), skipped_generated, pkg_errors
+    return (files, sorted(set(patterns)), skipped_generated, pkg_errors,
+            sorted(tests_left_out))
 
 
 def issue_check(linter: str, text: str) -> tuple[str | None, str]:
@@ -716,7 +721,10 @@ def golangci_too_old(version_output: str) -> bool:
     return bool(m) and (int(m.group(1)), int(m.group(2))) < MIN_GOLANGCI
 
 
-def run_golangci(root: Path, patterns: list[str], include_tests: bool, out: Path):
+def run_golangci(root: Path, patterns: list[str], out: Path):
+    """Runs golangci-lint with the tests of the packages, whether or not they
+    are in scope: without them `unused` reports what only tests use. Issues in
+    test files left out are dropped with the rest outside the scope."""
     exe = shutil.which("golangci-lint")
     if exe is None:
         return {"status": "missing", "hint": f"install it: `{GOLANGCI_INSTALL}`"}, []
@@ -733,8 +741,8 @@ def run_golangci(root: Path, patterns: list[str], include_tests: bool, out: Path
                 "hint": f"install a current one: `{GOLANGCI_INSTALL}`"}, []
     cmd = [exe, "run", "--config", str(CONFIG), "--output.json.path", str(out),
            "--output.text.path", os.devnull, "--show-stats=false",
-           "--issues-exit-code=0", "--allow-parallel-runners",
-           f"--tests={'true' if include_tests else 'false'}", *patterns]
+           "--issues-exit-code=0", "--allow-parallel-runners", "--tests=true",
+           *patterns]
     status = {"status": "ok", "version": version, "command": " ".join(cmd)}
     try:
         res = run_cmd(cmd, cwd=root, timeout=1800)
@@ -981,8 +989,8 @@ def cmd_prepare(args) -> None:
         die("--diff goes with neither --staged nor --unstaged; "
             "--diff HEAD reviews all uncommitted changes")
     root, modpath = module_root(Path.cwd())
-    files, patterns, n_generated, pkg_errors = collect_scope(root, args.targets,
-                                                             not args.no_tests)
+    files, patterns, n_generated, pkg_errors, tests_out = collect_scope(
+        root, args.targets, args.tests)
     mode, base, changes, changes_of = "full", None, {}, None
     if args.diff is not None:
         mode, changes_of = "diff", "base"
@@ -995,6 +1003,10 @@ def cmd_prepare(args) -> None:
         changes = changed_lines(root, staged=args.staged, unstaged=args.unstaged)
     if mode == "diff":
         files = [f for f in files if f.path in changes]
+        tests_out = [p for p in tests_out if p in changes]
+    if not files and tests_out:
+        die("no Go files in scope besides test files, left out by default; "
+            "--tests includes them")
     if not files:
         die("no Go files in scope" +
             (f" (no {CHANGES_OF[changes_of]} .go files)" if mode == "diff" else ""))
@@ -1029,8 +1041,7 @@ def cmd_prepare(args) -> None:
         whole_module = mode == "full" and not args.targets and Path.cwd() == root
         lint_patterns = ["./..."] if whole_module else \
             sorted({"./" + f.pkg if f.pkg != "." else "." for f in files})
-        lint_status, issues = run_golangci(root, lint_patterns, not args.no_tests,
-                                           run_dir / "golangci.json")
+        lint_status, issues = run_golangci(root, lint_patterns, run_dir / "golangci.json")
         issues = without_goimports_twins(issues)
     scope_paths = {f.path for f in files}
     mapped, unmapped, build_errors = [], collections.Counter(), []
@@ -1133,7 +1144,8 @@ def cmd_prepare(args) -> None:
         "root": str(root), "module": modpath, "guides": guides, "mode": mode,
         "base": base, "changes_of": changes_of,
         "targets": args.targets or ["./..."], "patterns": patterns,
-        "include_tests": not args.no_tests, "whole_files": args.whole_files,
+        "include_tests": args.tests, "tests_left_out": len(tests_out),
+        "whole_files": args.whole_files,
         "changes": changes, "lint": lint_status, "build_errors": build_errors,
         "package_errors": pkg_errors, "generated_skipped": n_generated,
         "files": len(files), "lines": total_lines,
@@ -1211,6 +1223,8 @@ def print_prepare_summary(run: dict, mapped: list, rules: list[Rule]) -> None:
         scope += " " + diff_scope(run)
     print(f"{scope} · {run['files']} files, {run['lines']} lines "
           f"(generated skipped: {run['generated_skipped']})")
+    if run["tests_left_out"]:
+        print(f"test files left out: {run['tests_left_out']} (--tests includes them)")
     lint = run["lint"]
     if lint["status"] == "ok":
         losers = run.get("conflict_losers", {})
@@ -1505,6 +1519,8 @@ def report_summary(run: dict, findings: list[Finding]) -> str:
         parts.append(f"linters {h['lint']}")
     if h["build_errors"]:
         parts.append(f"{h['build_errors']} type-check errors")
+    if h["tests_left_out"]:
+        parts.append("tests left out")
     if run["mode"] == "diff":
         of = run.get("changes_of") or "base"
         parts.append("diff" if of == "base" else of)
@@ -1533,6 +1549,8 @@ def run_health(run: dict) -> dict:
         "issues_under_other_guides": run.get("lint_other_total",
                                              sum((run.get("lint_other_guides") or {}).values())),
         "git": bool(run.get("commit")),
+        # _test.go files the run left out that --tests would have reviewed.
+        "tests_left_out": run.get("tests_left_out", 0),
     }
 
 
@@ -1830,6 +1848,8 @@ def health_line(run: dict) -> str:
              f"review tasks {h['tasks'] - len(h['tasks_without_output'])}/{h['tasks']} done"]
     if h["issues_under_other_guides"]:
         parts.append(f"{h['issues_under_other_guides']} linter issues under other guides")
+    if h["tests_left_out"]:
+        parts.append("tests left out (--tests includes them)")
     if not h["git"]:
         parts.append("not a git checkout (no --diff, --staged, --unstaged)")
     return " · ".join(parts)
@@ -2147,7 +2167,8 @@ def main() -> None:
                         "in the changed files")
     p.add_argument("--no-lint", action="store_true", help="skip golangci-lint")
     p.add_argument("--no-llm", action="store_true", help="linters only, no reviewer tasks")
-    p.add_argument("--no-tests", action="store_true", help="leave _test.go files out")
+    p.add_argument("--tests", action="store_true",
+                   help="also review _test.go files; they are left out by default")
     p.add_argument("--chunk-lines", type=int, default=CHUNK_LINES)
     p.add_argument("--single-task-lines", type=int, default=SINGLE_TASK_LINES)
     p.add_argument("--out", help="directory for runs (default <module>/.go-style)")

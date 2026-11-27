@@ -1,6 +1,6 @@
 {
  "fixture": "fixture",
- "notes": "Seeded style problems in evals/fixture. An item is found when a finding has the same file, a rule whose base id (guide:anchor) is in `rules`, and a line within `tolerance` (default 3) of a line containing one of the `match` strings. `optional` items are debatable: they count neither for recall nor as false positives. `negatives` must not be reported.",
+ "notes": "Seeded style problems in evals/fixture. An item is found when a finding has the same file, a rule whose base id (guide:anchor) is in `rules`, and a line within `tolerance` (default 3) of a line containing one of the `match` strings. `optional` items are debatable: they count neither for recall nor as false positives. `negatives` must not be reported. Items in _test.go files count only when the run reviewed the tests (--tests): score.py skips them when the report says tests were left out.",
  "items": [
   {
    "id": "store-pkg-comment",
