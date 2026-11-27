@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+# release — release the go-style plugin: tag the version that plugin.json
+# names, push it, and update the plugin installed here. The Makefile wraps it.
+#
+#   tools/release bump minor   start a release: the next version in plugin.json
+#                              and an entry for it in CHANGELOG.md (patch|minor|major)
+#   tools/release release      check, tag v<version>, push, update the install
+#   tools/release check        what CI runs, here
+#   tools/release version      the version in plugin.json and the latest tag
+#   tools/release changes      the commits since the latest tag
+#
+# A release is one commit, "go-style 0.5.0: what changed", that sets the version
+# in plugin.json and has its entry in CHANGELOG.md; release tags that commit
+# once it is on master, pushed with the tag in one go. DRY=1 checks everything
+# and prints what it would tag, push and update instead of doing it.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+
+ORIGIN=${ORIGIN:-origin}
+DRY=${DRY:-}
+branch=master
+manifest=plugins/go-style/.claude-plugin/plugin.json
+marketplace=go-style-skills
+plugin=go-style@$marketplace
+
+die() {
+	echo "release: $*" >&2
+	exit 1
+}
+
+# run runs a command that changes something, or prints it with DRY=1.
+run() {
+	if [ -n "$DRY" ]; then
+		echo "would run: $*"
+	else
+		"$@"
+	fi
+}
+
+# current prints the version in plugin.json.
+current() {
+	python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$manifest"
+}
+
+# latest prints the newest release tag without its v, or nothing before the
+# first release. `|| true`: grep finding no tag is that case, not an error.
+latest() {
+	git tag --list 'v*' | sed 's/^v//' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true
+}
+
+# next prints the version one $2 step (patch|minor|major) above $1.
+next() {
+	local maj min pat
+	IFS=. read -r maj min pat <<<"$1"
+	case "$2" in
+	patch) echo "$maj.$min.$((pat + 1))" ;;
+	minor) echo "$maj.$((min + 1)).0" ;;
+	major) echo "$((maj + 1)).0.0" ;;
+	*) die "bump takes patch, minor or major, not '$2'" ;;
+	esac
+}
+
+# entry prints the CHANGELOG.md entry of version $1, without its heading.
+entry() {
+	awk -v h="## [$1] - " 'index($0, h) == 1 { on = 1; next } /^## \[/ { on = 0 } on' CHANGELOG.md
+}
+
+# ----------------------------------------------------------------- commands
+
+cmd_version() {
+	local v
+	v=$(latest)
+	echo "plugin.json $(current) · latest tag ${v:+v}${v:-(none)}"
+}
+
+cmd_changes() {
+	local v
+	v=$(latest)
+	if [ -z "$v" ]; then
+		git log --oneline
+	else
+		git log --oneline "v$v..HEAD"
+	fi
+}
+
+# cmd_bump sets plugin.json to the version one step above the latest tag and
+# puts an entry for it on top of CHANGELOG.md, with a TODO that release
+# refuses until it is written. Run again, it changes nothing.
+cmd_bump() {
+	local base v today
+	base=$(latest)
+	v=$(next "${base:-0.0.0}" "${1:-}")
+	today=$(date +%F)
+	if [ "$(current)" != "$v" ]; then
+		python3 - "$manifest" "$v" <<-'EOF'
+			import re, sys
+			path, v = sys.argv[1], sys.argv[2]
+			text = open(path).read()
+			text, n = re.subn(r'("version"\s*:\s*")[^"]*(")', r'\g<1>' + v + r'\g<2>', text, count=1)
+			if n != 1:
+			    sys.exit(f"no version in {path}")
+			open(path, "w").write(text)
+		EOF
+		echo ">> plugin.json: $v"
+	fi
+	if ! grep -qF "## [$v] - " CHANGELOG.md; then
+		python3 - CHANGELOG.md "$v" "$today" <<-'EOF'
+			import sys
+			path, v, today = sys.argv[1:]
+			lines = open(path).read().split("\n")
+			at = next((i for i, l in enumerate(lines) if l.startswith("## [")), len(lines))
+			lines[at:at] = [f"## [{v}] - {today}", "", "### Changed", "", "- TODO", ""]
+			open(path, "w").write("\n".join(lines))
+		EOF
+		echo ">> CHANGELOG.md: an entry for $v to write"
+	fi
+	echo ">> then commit it all as \"go-style $v: …\" and run: make release"
+}
+
+cmd_check() {
+	echo ">> manifests"
+	claude plugin validate . --strict
+	claude plugin validate plugins/go-style --strict
+	echo ">> legal files in the plugin"
+	cmp LICENSE plugins/go-style/LICENSE
+	cmp NOTICE plugins/go-style/NOTICE
+	diff -r LICENSES plugins/go-style/LICENSES
+	echo ">> rule catalogs and unit tests"
+	python3 plugins/go-style/skills/go-style/scripts/gostyle.py validate
+	python3 evals/test_gostyle.py
+	python3 evals/test_score.py
+	echo ">> linter config and the fixture"
+	golangci-lint config verify --config plugins/go-style/skills/go-style/config/golangci.yml
+	tools/check-fixture
+	echo ">> standalone skill zip"
+	tools/package
+}
+
+# cmd_release checks the release commit, the state of the repository and what
+# CI checks, then tags, pushes and updates the plugin installed here.
+cmd_release() {
+	local v base
+	v=$(current)
+	base=$(latest)
+	echo "$v" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' || die "plugin.json has version '$v', not X.Y.Z"
+	if git rev-parse -q --verify "refs/tags/v$v" >/dev/null; then
+		die "v$v is out already; start the next release with: make bump-patch (or -minor, -major)"
+	fi
+	if [ -n "$base" ]; then
+		case "$v" in
+		"$(next "$base" patch)" | "$(next "$base" minor)" | "$(next "$base" major)") ;;
+		*) die "$v in plugin.json is not one step above v$base: $(next "$base" patch), $(next "$base" minor) or $(next "$base" major)" ;;
+		esac
+	fi
+	grep -qE "^## \[${v//./\\.}\] - [0-9]{4}-[0-9]{2}-[0-9]{2}\$" CHANGELOG.md ||
+		die "CHANGELOG.md has no entry '## [$v] - YYYY-MM-DD'"
+	if ! entry "$v" | grep -q '^- '; then
+		die "the CHANGELOG.md entry of $v says nothing"
+	fi
+	if entry "$v" | grep -q 'TODO'; then
+		die "the CHANGELOG.md entry of $v has a TODO left"
+	fi
+	[ "$(git symbolic-ref --short -q HEAD)" = "$branch" ] || die "not on $branch"
+	if [ -n "$(git status --porcelain)" ]; then
+		git status --short >&2
+		die "uncommitted changes: commit the release first, as \"go-style $v: …\""
+	fi
+	echo ">> releasing $v, ${base:+v$base + }$(git rev-list --count "${base:+v$base..}HEAD") commits"
+	cmd_check
+	run git tag -a "v$v" -m "go-style $v"
+	# One push for both: the tag never reaches the remote without its commit.
+	if ! run git push --atomic "$ORIGIN" "$branch" "v$v"; then
+		run git tag -d "v$v"
+		die "the push failed; the tag is undone"
+	fi
+	echo ">> released v$v"
+	if command -v claude >/dev/null; then
+		run claude plugin marketplace update "$marketplace"
+		run claude plugin update "$plugin"
+		echo ">> restart Claude Code to load go-style $v"
+	else
+		echo ">> no claude in PATH: update the plugin $plugin by hand"
+	fi
+}
+
+case "${1:-}" in
+version) cmd_version ;;
+changes) cmd_changes ;;
+bump) cmd_bump "${2:-}" ;;
+check) cmd_check ;;
+release) cmd_release ;;
+*) die "usage: tools/release {bump patch|minor|major | release | check | version | changes}" ;;
+esac

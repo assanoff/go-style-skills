@@ -194,7 +194,8 @@ plugins/go-style/                   the plugin users install
   LICENSE  NOTICE  LICENSES/        copies of the files at the repository root
 docs/                               research, coverage matrix, analyzer plan
 evals/                              fixture module with seeded problems, expected.json, score.py, tests
-tools/                              check-fixture, refresh-anchors, anchors.py, package
+tools/                              check-fixture, refresh-anchors, anchors.py, package, release
+Makefile                            check, version, changes, bump-*, release (over tools/release)
 ```
 
 ## Development
@@ -213,7 +214,7 @@ tools/package                                           # the standalone skill z
 
 CI ([`.github/workflows/validate.yml`](.github/workflows/validate.yml)) runs all
 of these except `refresh-anchors` and `coverage`, with golangci-lint v2.14.0 and
-Go 1.27.
+Go 1.27; `make check` runs the same here.
 
 To add or change a rule, edit the topic file in `$E/rules/<guide>/` following
 [`rules/FORMAT.md`](plugins/go-style/skills/go-style/rules/FORMAT.md), then run
@@ -224,10 +225,29 @@ To measure the skills, run one on a copy of `evals/fixture` and score the report
 `python3 evals/score.py <report>.json` (recall per guide, unexpected findings).
 
 To try local changes as a plugin: `claude plugin marketplace add <path to this
-repository>`, then install `go-style@go-style-skills` from it. For a release,
-bump `version` in `plugins/go-style/.claude-plugin/plugin.json` and add an entry
-to [CHANGELOG.md](CHANGELOG.md); installed copies update only when the version
-changes.
+repository>`, then install `go-style@go-style-skills` from it.
+
+### Releasing
+
+A release is one commit that sets `version` in
+`plugins/go-style/.claude-plugin/plugin.json` and adds its entry to
+[CHANGELOG.md](CHANGELOG.md), "go-style 0.5.0: what changed", tagged `v0.5.0`;
+installed copies update only when the version changes.
+
+```bash
+make bump-minor     # plugin.json → the next minor version, a CHANGELOG.md entry to write
+                    # write the entry, then commit it all: "go-style 0.5.0: …"
+make release        # check, tag v0.5.0, push it with master, update the plugin here
+```
+
+`make release` takes the version from plugin.json and refuses one that is
+tagged already or not one step above the latest tag, an entry missing, empty or
+with its TODO left, a branch other than master and uncommitted changes. Then it
+runs `make check`, tags, pushes master and the tag in one atomic push, and
+updates the installed plugin (`claude plugin marketplace update`, `claude
+plugin update`); restart Claude Code to load it. `DRY=1 make release` checks
+everything and prints what it would tag, push and update. `make version` and
+`make changes` show where things stand.
 
 ## License
 
