@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
-# release — release the go-style plugin: tag the version that plugin.json
-# names, push it, and update the plugin installed here. The Makefile wraps it.
+# release — what a release of the go-style plugin needs besides rel, which
+# checks the version, tags and pushes (.rel.yaml; github.com/assanoff/cmd/rel).
+# The version comes from plugin.json. The Makefile wraps this script.
 #
 #   tools/release bump minor   start a release: the next version in plugin.json
 #                              and an entry for it in CHANGELOG.md (patch|minor|major)
-#   tools/release release      check, tag v<version>, push, update the install
+#   tools/release release      have rel release the version in plugin.json, then
+#                              update the plugin installed here
 #   tools/release check        what CI runs, here
-#   tools/release version      the version in plugin.json and the latest tag
-#   tools/release changes      the commits since the latest tag
+#   tools/release ready        rel runs it: the version it tags is the one in
+#                              plugin.json and has its entry in CHANGELOG.md
 #
 # A release is one commit, "go-style 0.5.0: what changed", that sets the version
 # in plugin.json and has its entry in CHANGELOG.md; release tags that commit
-# once it is on master, pushed with the tag in one go. DRY=1 checks everything
-# and prints what it would tag, push and update instead of doing it.
+# once it is pushed to master. DRY=1 checks everything and prints what it would
+# tag, push and update instead of doing it.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -20,7 +22,6 @@ cd "$root"
 
 ORIGIN=${ORIGIN:-origin}
 DRY=${DRY:-}
-branch=master
 manifest=plugins/go-style/.claude-plugin/plugin.json
 marketplace=go-style-skills
 plugin=go-style@$marketplace
@@ -69,22 +70,6 @@ entry() {
 
 # ----------------------------------------------------------------- commands
 
-cmd_version() {
-	local v
-	v=$(latest)
-	echo "plugin.json $(current) · latest tag ${v:+v}${v:-(none)}"
-}
-
-cmd_changes() {
-	local v
-	v=$(latest)
-	if [ -z "$v" ]; then
-		git log --oneline
-	else
-		git log --oneline "v$v..HEAD"
-	fi
-}
-
 # cmd_bump sets plugin.json to the version one step above the latest tag and
 # puts an entry for it on top of CHANGELOG.md, with a TODO that release
 # refuses until it is written. Run again, it changes nothing.
@@ -116,7 +101,7 @@ cmd_bump() {
 		EOF
 		echo ">> CHANGELOG.md: an entry for $v to write"
 	fi
-	echo ">> then commit it all as \"go-style $v: …\" and run: make release"
+	echo ">> then commit it all as \"go-style $v: …\", push it and run: make release"
 }
 
 cmd_check() {
@@ -138,22 +123,14 @@ cmd_check() {
 	tools/package
 }
 
-# cmd_release checks the release commit, the state of the repository and what
-# CI checks, then tags, pushes and updates the plugin installed here.
-cmd_release() {
-	local v base
+# cmd_ready checks the release commit. rel cannot tell its commands which
+# version it is about to tag, so release passes it in GO_STYLE_RELEASE; without
+# it, as in a plain "rel auto", the tag could differ from plugin.json.
+cmd_ready() {
+	local v
 	v=$(current)
-	base=$(latest)
-	echo "$v" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' || die "plugin.json has version '$v', not X.Y.Z"
-	if git rev-parse -q --verify "refs/tags/v$v" >/dev/null; then
-		die "v$v is out already; start the next release with: make bump-patch (or -minor, -major)"
-	fi
-	if [ -n "$base" ]; then
-		case "$v" in
-		"$(next "$base" patch)" | "$(next "$base" minor)" | "$(next "$base" major)") ;;
-		*) die "$v in plugin.json is not one step above v$base: $(next "$base" patch), $(next "$base" minor) or $(next "$base" major)" ;;
-		esac
-	fi
+	[ "${GO_STYLE_RELEASE:-}" = "$v" ] ||
+		die "the version of a release is the one in plugin.json, $v: release it with make release"
 	grep -qE "^## \[${v//./\\.}\] - [0-9]{4}-[0-9]{2}-[0-9]{2}\$" CHANGELOG.md ||
 		die "CHANGELOG.md has no entry '## [$v] - YYYY-MM-DD'"
 	if ! entry "$v" | grep -q '^- '; then
@@ -162,20 +139,20 @@ cmd_release() {
 	if entry "$v" | grep -q 'TODO'; then
 		die "the CHANGELOG.md entry of $v has a TODO left"
 	fi
-	[ "$(git symbolic-ref --short -q HEAD)" = "$branch" ] || die "not on $branch"
-	if [ -n "$(git status --porcelain)" ]; then
-		git status --short >&2
-		die "uncommitted changes: commit the release first, as \"go-style $v: …\""
+}
+
+# cmd_release has rel release the version in plugin.json and updates the
+# plugin installed here.
+cmd_release() {
+	local v
+	v=$(current)
+	export GO_STYLE_RELEASE=$v
+	if [ -n "$DRY" ]; then
+		rel --remote "$ORIGIN" check "v$v"
+		rel --remote "$ORIGIN" --dry-run release "v$v"
+	else
+		rel --remote "$ORIGIN" release "v$v"
 	fi
-	echo ">> releasing $v, ${base:+v$base + }$(git rev-list --count "${base:+v$base..}HEAD") commits"
-	cmd_check
-	run git tag -a "v$v" -m "go-style $v"
-	# One push for both: the tag never reaches the remote without its commit.
-	if ! run git push --atomic "$ORIGIN" "$branch" "v$v"; then
-		run git tag -d "v$v"
-		die "the push failed; the tag is undone"
-	fi
-	echo ">> released v$v"
 	if command -v claude >/dev/null; then
 		run claude plugin marketplace update "$marketplace"
 		run claude plugin update "$plugin"
@@ -186,10 +163,9 @@ cmd_release() {
 }
 
 case "${1:-}" in
-version) cmd_version ;;
-changes) cmd_changes ;;
 bump) cmd_bump "${2:-}" ;;
 check) cmd_check ;;
+ready) cmd_ready ;;
 release) cmd_release ;;
-*) die "usage: tools/release {bump patch|minor|major | release | check | version | changes}" ;;
+*) die "usage: tools/release {bump patch|minor|major | release | check | ready}" ;;
 esac

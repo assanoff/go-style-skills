@@ -1,0 +1,10 @@
+# What rel (github.com/assanoff/cmd/rel) does before it tags a release of the
+# go-style plugin. The version is the one in plugin.json, so a release starts
+# from make release, which passes that version to rel; tools/release ready
+# refuses any other way, rel auto included.
+verify:
+  - tools/release ready
+  - tools/release check
+# The repository is no Go module. The commits only answer rel next.
+suggest: [commits]
+message: "go-style {number}"

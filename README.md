@@ -237,17 +237,22 @@ installed copies update only when the version changes.
 ```bash
 make bump-minor     # plugin.json → the next minor version, a CHANGELOG.md entry to write
                     # write the entry, then commit it all: "go-style 0.5.0: …"
-make release        # check, tag v0.5.0, push it with master, update the plugin here
+git push origin master
+make release        # check, tag v0.5.0 and push it, update the plugin here
 ```
 
-`make release` takes the version from plugin.json and refuses one that is
-tagged already or not one step above the latest tag, an entry missing, empty or
-with its TODO left, a branch other than master and uncommitted changes. Then it
-runs `make check`, tags, pushes master and the tag in one atomic push, and
-updates the installed plugin (`claude plugin marketplace update`, `claude
-plugin update`); restart Claude Code to load it. `DRY=1 make release` checks
-everything and prints what it would tag, push and update. `make version` and
-`make changes` show where things stand.
+`make release` takes the version from plugin.json and has
+[`rel`](https://github.com/assanoff/cmd/tree/master/rel) release it (`go install
+github.com/assanoff/cmd/rel@latest`; [`.rel.yaml`](.rel.yaml) holds what it
+verifies). It refuses uncommitted changes, a commit that is not on
+`origin/master`, a version that is tagged already or not one step above the
+latest tag, and an entry missing, empty or with its TODO left. Then it runs the
+checks of `make check`, tags, pushes the tag, and updates the installed plugin
+(`claude plugin marketplace update`, `claude plugin update`); restart Claude
+Code to load it. `DRY=1 make release` checks everything and prints what it would
+tag, push and update. `rel version` and `rel changes` show where things stand.
+Do not use `rel auto`: it goes by the commits, not by plugin.json, and is
+refused.
 
 ## License
 
