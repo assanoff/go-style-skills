@@ -5,7 +5,7 @@
   "version": "0.4.0",
   "description": "Review Go code against the Google Go Style Guide, Style Decisions, Best Practices, Effective Go and the Uber Go Style Guide. golangci-lint checks the mechanical rules, reviewer subagents the judgement rules; every finding links to the guide section it violates.",
   "author": {
-    "name": "Assanoff Rustam"
+    "name": "Rustam Assanov"
   },
   "homepage": "https://github.com/assanoff/go-style-skills",
   "repository": "https://github.com/assanoff/go-style-skills",
